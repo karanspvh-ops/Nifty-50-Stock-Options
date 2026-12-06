@@ -1,0 +1,39 @@
+NIFTY 50 OPTIONS PLATFORM - ONE TIME SETUP
+==========================================
+
+This folder holds everything needed to move the platform to a new Windows laptop:
+the code (with git history), config.json with your Zerodha and Cloudflare keys,
+both databases, the Claude chat and memory, and the exact Python package list.
+
+KEEP IT PRIVATE: it contains your API keys. Don't share it or upload it anywhere public.
+
+
+STEP 1 - ON THE OLD PC, right before you switch
+  1. Close the "Trading Backend" and "Trading Frontend" windows.
+  2. Double-click  "Update Bundle (run on old PC).bat"
+     This repacks the latest code and data (takes a few minutes).
+     The date it was made is shown at the end.
+
+STEP 2 - COPY
+  Copy this whole "One Time Setup" folder to the new laptop
+  (USB drive, external disk, or OneDrive).
+
+STEP 3 - ON THE NEW LAPTOP
+  Double-click  "Setup.bat"  and answer its questions. It:
+    - installs Python 3.13, Node.js, Git and GitHub CLI if they are missing
+    - unpacks the code to  Desktop\Algo\Nifty 50 Stock Options
+    - restores the databases to  C:\SPVH-Trading-Data
+      (kept outside OneDrive on purpose: syncing can corrupt them)
+    - installs the Python and frontend packages (needs internet)
+    - asks about Zerodha keys, Cloudflare, GitHub sign-in and the Claude chat
+    - creates the desktop shortcut  "Nifty Trading Platform"
+    - checks that the backend loads with the right databases
+  Running it again is safe: existing folders are renamed, never deleted.
+
+AFTER SETUP
+  - Start everything with the "Nifty Trading Platform" desktop shortcut.
+  - Log in to Zerodha on the dashboard each morning, as before.
+  - For LIVE orders, update the static IP in the Kite developer console
+    if the new laptop uses a different internet connection.
+  - Don't run the old PC's copy at the same time: both would pull the
+    Cloudflare NIFTY data, splitting it between two databases.

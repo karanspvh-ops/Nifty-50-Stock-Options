@@ -31,6 +31,15 @@ Double-click `scripts\start-platform.bat`. It finds the project folder and `.ven
 
 **Live trading only:** the static IP registered in the Kite developer console must match this PC's internet connection.
 
+## Moving to the new laptop
+
+The folder `C:\Users\krnng\OneDrive\Desktop\Algo\One Time Setup` holds everything needed (instructions in its `READ ME FIRST.txt`):
+1. **On this PC, right before you switch:** close the backend and frontend, then double-click `Update Bundle (run on old PC).bat` to repack the latest code and data.
+2. **Copy** the whole folder to the new laptop.
+3. **On the new laptop:** double-click `Setup.bat`.
+
+The setup's source is in `setup\`: `Setup.ps1`, `Make-Bundle.ps1` and `setup_helper.py`. The bundle contains your API keys, so keep it private.
+
 ## Git
 
 The commits made on this PC are local only. This PC's GitHub login (`krnngd`) has no access to `karanspvh-ops/Nifty-50-Stock-Options`. To push: run `gh auth login` as karanspvh-ops, then `git push origin session/zerodha-migration`.
