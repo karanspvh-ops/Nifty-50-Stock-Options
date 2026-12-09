@@ -40,3 +40,18 @@ reports/
 
 # Ad-hoc test/scratch scripts
 test_module*.py
+
+# Archived files no longer used by the app (kept on this PC only)
+archive/
+
+# Tool caches and local editor/Claude settings
+.impeccable/
+.claude/
+
+# Local analysis reports and trade data (repo is public)
+ES_*.html
+live_trading_plan.html
+*_es_enriched.json
+sep_atm_pricing.json
+installed
+installed_packages.txt
