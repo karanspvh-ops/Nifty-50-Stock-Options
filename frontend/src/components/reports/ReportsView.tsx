@@ -405,8 +405,16 @@ const dayLabel = (d: string, opts: Intl.DateTimeFormatOptions) => {
  * Wheel = zoom at the cursor, drag = pan, buttons for quick zoom. The Y axis rescales
  * to whatever is in view, so zooming in always shows the detail.
  */
-function CapitalCandleChart({ data, base, markerDate }: { data: DayData[]; base: number; markerDate?: string | null }) {
+function CapitalCandleChart({ data, base, markerDate, markHighs = false }: { data: DayData[]; base: number; markerDate?: string | null; markHighs?: boolean }) {
   const N = data.length;
+  // Days whose intraday high beats every earlier high (and the base): marked with a tick
+  const newHighs = useMemo(() => {
+    const s = new Set<number>();
+    if (!markHighs) return s;
+    let best = base;
+    data.forEach((d, i) => { if (d.high > best) { best = d.high; s.add(i); } });
+    return s;
+  }, [data, base, markHighs]);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(840);
   const [vis, setVis] = useState(() => Math.min(N, 45));   // candles in view
@@ -560,6 +568,10 @@ function CapitalCandleChart({ data, base, markerDate }: { data: DayData[]; base:
                 <g key={d.date}>
                   <line x1={x} y1={yi(d.high)} x2={x} y2={yi(d.low)} stroke={col} strokeWidth={Math.min(2, Math.max(1, bodyW / 6))} />
                   <rect x={x - bodyW / 2} y={yTop} width={bodyW} height={Math.max(1.5, yBot - yTop)} fill={col} rx={bodyW > 6 ? 1 : 0} />
+                  {newHighs.has(i) && (() => {
+                    const s = Math.min(5, Math.max(3, bodyW / 3)), yT = yi(d.high) - 4;
+                    return <path d={`M${x - s},${yT - s * 1.4} L${x + s},${yT - s * 1.4} L${x},${yT} Z`} fill="rgb(201 138 0)" />;
+                  })()}
                 </g>
               );
             })}
@@ -685,7 +697,7 @@ function CapitalGrowthTab() {
               No {acct === 'combined' ? '' : acct + ' '}{name} trades yet.
             </div>
           ) : (
-            <CapitalCandleChart key={`${strat}-${acct}`} data={data} base={500_000} markerDate={liveFrom} />
+            <CapitalCandleChart key={`${strat}-${acct}`} data={data} base={500_000} markerDate={liveFrom} markHighs={strat === 'ES'} />
           )}
         </div>
       </div>
