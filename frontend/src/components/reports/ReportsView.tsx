@@ -405,8 +405,31 @@ const dayLabel = (d: string, opts: Intl.DateTimeFormatOptions) => {
  * Wheel = zoom at the cursor, drag = pan, buttons for quick zoom. The Y axis rescales
  * to whatever is in view, so zooming in always shows the detail.
  */
-function CapitalCandleChart({ data, base, markerDate, markHighs = false }: { data: DayData[]; base: number; markerDate?: string | null; markHighs?: boolean }) {
+interface NiftyClose { date: string; close: number }
+const NIFTY_COL = 'rgb(124 92 196)';
+
+function CapitalCandleChart({ data, base, markerDate, markHighs = false, nifty = null, niftyOn = false, onNiftyToggle }: {
+  data: DayData[]; base: number; markerDate?: string | null; markHighs?: boolean;
+  nifty?: NiftyClose[] | null; niftyOn?: boolean; onNiftyToggle?: () => void;
+}) {
   const N = data.length;
+  // NIFTY 50 close for each candle's day (last known close if that day is missing)
+  const niftyAt = useMemo(() => {
+    if (!nifty || !nifty.length) return null;
+    const out: (number | null)[] = [];
+    let j = 0, last: number | null = null;
+    data.forEach(d => {
+      while (j < nifty.length && nifty[j].date <= d.date) { last = nifty[j].close; j++; }
+      out.push(last);
+    });
+    return out;
+  }, [data, nifty]);
+  const niftyChg = useMemo(() => {
+    const m = new Map<string, number>();
+    (nifty ?? []).forEach((n, k, a) => { if (k > 0 && a[k - 1].close) m.set(n.date, (n.close / a[k - 1].close - 1) * 100); });
+    return m;
+  }, [nifty]);
+  const showN = !!(niftyOn && niftyAt);
   // Days whose intraday high beats every earlier high (and the base): marked with a tick
   const newHighs = useMemo(() => {
     const s = new Set<number>();
@@ -423,7 +446,8 @@ function CapitalCandleChart({ data, base, markerDate, markHighs = false }: { dat
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ x: number; off: number } | null>(null);
 
-  const H = 340, PL = 66, PR = 14, PT = 14, PB = 30;
+  const H = 340, PL = 66, PT = 14, PB = 30;
+  const PR = showN ? 58 : 14;                               // room for the NIFTY axis
   const PW = Math.max(100, width - PL - PR), PH = H - PT - PB;
   const MIN_VIS = Math.min(N, 5);
 
@@ -484,6 +508,22 @@ function CapitalCandleChart({ data, base, markerDate, markHighs = false }: { dat
   const yi = (v: number) => PT + (1 - (v - mn) / (mx - mn)) * PH;
   const fmtL = (v: number) => `₹${(v / 100000).toFixed(mx - mn < 150_000 ? 2 : 1)}L`;
 
+  // NIFTY 50 on its own right-hand scale, fitted to the candles in view
+  const nVals = showN ? shown.map((_, k) => niftyAt![i0 + k]).filter((v): v is number => v != null) : [];
+  let nmn = Math.min(...nVals), nmx = Math.max(...nVals);
+  const nOk = showN && isFinite(nmn) && isFinite(nmx);
+  if (nOk) { const nr = Math.max(nmx - nmn, 50); nmn -= nr * 0.08; nmx += nr * 0.08; }
+  const yn = (v: number) => PT + (1 - (v - nmn) / (nmx - nmn)) * PH;
+  const niftyPath = (() => {
+    if (!nOk) return '';
+    let p = '';
+    for (let i = Math.max(0, i0 - 1); i <= Math.min(N - 1, i1 + 1); i++) {
+      const v = niftyAt![i]; if (v == null) continue;
+      p += `${p ? 'L' : 'M'}${xc(i).toFixed(1)},${yn(v).toFixed(1)}`;
+    }
+    return p;
+  })();
+
   const labelEvery = Math.max(1, Math.ceil(58 / cw));
   const bodyW = Math.max(1.5, Math.min(26, cw * 0.62));
 
@@ -513,9 +553,17 @@ function CapitalCandleChart({ data, base, markerDate, markHighs = false }: { dat
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 mb-1 text-[12.5px] text-muted">
-        <span>{rangeTxt}</span>
+        <span>{rangeTxt}{niftyOn && nifty && !nifty.length ? ' · NIFTY data unavailable' : ''}</span>
         <span className="flex items-center gap-1.5">
           <span className="hidden sm:inline mr-1 opacity-60">scroll = zoom · drag = move</span>
+          {onNiftyToggle && (
+            <button className={`${btn} inline-flex items-center gap-1.5 mr-1`} aria-pressed={niftyOn} onClick={onNiftyToggle}
+              title="Show the NIFTY 50 daily close behind the capital curve"
+              style={niftyOn ? { borderColor: NIFTY_COL, color: NIFTY_COL, fontWeight: 600 } : undefined}>
+              <span className="inline-block w-3 h-[2px] rounded" style={{ background: niftyOn ? NIFTY_COL : 'currentColor', opacity: niftyOn ? 1 : 0.5 }} />
+              NIFTY 50
+            </button>
+          )}
           <button className={btn} onClick={() => zoomAt(1.5, 0.5)}>−</button>
           <button className={btn} onClick={() => zoomAt(1 / 1.5, 0.5)}>+</button>
           <button className={btn} onClick={() => { const r = clampView(Math.min(N, 30), 0); setVis(r.vis); setOff(r.off); }}>30D</button>
@@ -533,6 +581,11 @@ function CapitalCandleChart({ data, base, markerDate, markHighs = false }: { dat
               <g key={k}>
                 <line x1={PL} y1={y} x2={width - PR} y2={y} stroke="rgb(22 24 29 / 0.07)" />
                 <text x={PL - 8} y={y} textAnchor="end" dominantBaseline="middle" fontSize="10" fill="rgb(92 98 112)">{fmtL(v)}</text>
+                {nOk && (
+                  <text x={width - PR + 6} y={y} textAnchor="start" dominantBaseline="middle" fontSize="10" fill={NIFTY_COL}>
+                    {Math.round(nmn + (nmx - nmn) * k / 4).toLocaleString('en-IN')}
+                  </text>
+                )}
               </g>
             );
           })}
@@ -559,6 +612,10 @@ function CapitalCandleChart({ data, base, markerDate, markHighs = false }: { dat
           <g clipPath="url(#cc-clip)">
             {hover != null && (
               <rect x={xc(hover) - cw / 2} y={PT} width={cw} height={PH} fill="rgb(65 105 176 / 0.10)" />
+            )}
+            {niftyPath && (
+              <path d={niftyPath} fill="none" stroke={NIFTY_COL} strokeOpacity={0.6} strokeWidth={1.75}
+                strokeLinejoin="round" strokeLinecap="round" />
             )}
             {shown.map((d, k) => {
               const i = i0 + k, x = xc(i);
@@ -601,6 +658,16 @@ function CapitalCandleChart({ data, base, markerDate, markHighs = false }: { dat
               <span>Charges</span><span className="text-right">−{fmtINR(hd.charges)}</span>
               <span>Net PnL</span>
               <span className={`text-right font-semibold ${hd.netPnl >= 0 ? 'text-up' : 'text-down'}`}>{fmtSignedINR(hd.netPnl)}</span>
+              {showN && niftyAt![hover] != null && (() => {
+                const chg = niftyChg.get(hd.date);
+                return (<>
+                  <span style={{ color: NIFTY_COL }}>NIFTY 50</span>
+                  <span className="text-right text-ink">
+                    {niftyAt![hover]!.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                    {chg != null && <span className={chg >= 0 ? 'text-up' : 'text-down'}> {chg >= 0 ? '+' : '−'}{Math.abs(chg).toFixed(2)}%</span>}
+                  </span>
+                </>);
+              })()}
             </div>
           </div>
         )}
@@ -658,6 +725,25 @@ function CapitalGrowthTab() {
     return first || null;
   }, [live, strat, acct]);
 
+  // NIFTY 50 overlay: on/off is remembered; closes load once from the first day shown
+  const [niftyOn, setNiftyOn] = useState(() => localStorage.getItem('cg-nifty') === '1');
+  const [nifty, setNifty] = useState<{ start: string; rows: NiftyClose[] } | null>(null);
+  const firstDay = data.length ? data[0].date : null;
+  useEffect(() => {
+    if (!niftyOn || !firstDay || (nifty && nifty.start <= firstDay)) return;
+    let cancelled = false;
+    fetch(`${API}/api/nifty-data/daily?start=${firstDay}`).then(r => r.ok ? r.json() : [])
+      .then(rows => { if (!cancelled) setNifty({ start: firstDay, rows: Array.isArray(rows) ? rows : [] }); })
+      .catch(() => { if (!cancelled) setNifty({ start: firstDay, rows: [] }); });
+    return () => { cancelled = true; };
+  }, [niftyOn, firstDay, nifty]);
+  const toggleNifty = () => {
+    const on = !niftyOn;
+    localStorage.setItem('cg-nifty', on ? '1' : '0');
+    if (on && nifty && !nifty.rows.length) setNifty(null);   // retry after a failed load
+    setNiftyOn(on);
+  };
+
   const color = strat === 'ES' ? 'text-es' : 'text-teal';
   const name  = strat === 'ES' ? 'Early Scalp' : 'Opening Breakout';
   const loading = paper === null || live === null;
@@ -697,7 +783,8 @@ function CapitalGrowthTab() {
               No {acct === 'combined' ? '' : acct + ' '}{name} trades yet.
             </div>
           ) : (
-            <CapitalCandleChart key={`${strat}-${acct}`} data={data} base={500_000} markerDate={liveFrom} markHighs={strat === 'ES'} />
+            <CapitalCandleChart key={`${strat}-${acct}`} data={data} base={500_000} markerDate={liveFrom} markHighs={strat === 'ES'}
+              nifty={niftyOn ? (nifty?.rows ?? null) : null} niftyOn={niftyOn} onNiftyToggle={toggleNifty} />
           )}
         </div>
       </div>

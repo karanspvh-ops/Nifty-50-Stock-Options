@@ -157,6 +157,46 @@ def candles(range: str = Query("today", pattern="^(today|7d|30d|90d|all)$")):
     return out
 
 
+_daily_cache = {"start": None, "at": 0.0, "rows": []}
+
+
+@router.get("/daily")
+def daily(start: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    """NIFTY 50 daily closes from `start` to today, oldest first: the NIFTY overlay
+    on the Reports page's Capital Growth chart. One Zerodha day-candle request,
+    cached for 15 minutes; falls back to the last stored 1-min candle of each day
+    when Zerodha isn't available."""
+    import time
+    if _daily_cache["start"] == start and time.time() - _daily_cache["at"] < 900:
+        return _daily_cache["rows"]
+    rows = []
+    try:
+        from backend.core.broker import broker
+        from backend.universe.instrument_cache import get_nifty_index_token
+        token = get_nifty_index_token()
+        if broker.has_token() and token:
+            bars = broker.kite().historical_data(
+                int(token), datetime.fromisoformat(start), datetime.now(), "day")
+            rows = [{"date": str(b["date"])[:10], "close": b["close"]} for b in bars]
+    except Exception as e:
+        print(f"[NIFTY-DATA] daily closes from Zerodha failed: {e}")
+    if not rows:
+        db = NiftySession()
+        try:
+            last = (db.query(NiftySpotCandle.date, func.max(NiftySpotCandle.candle_time).label("t"))
+                    .filter(NiftySpotCandle.date >= start).group_by(NiftySpotCandle.date).subquery())
+            q = (db.query(NiftySpotCandle.date, NiftySpotCandle.close)
+                 .join(last, (NiftySpotCandle.date == last.c.date)
+                       & (NiftySpotCandle.candle_time == last.c.t))
+                 .order_by(NiftySpotCandle.date))
+            rows = [{"date": d, "close": c} for d, c in q.all()]
+        finally:
+            db.close()
+        return rows                        # not cached: retry Zerodha next time
+    _daily_cache.update(start=start, at=time.time(), rows=rows)
+    return rows
+
+
 def _range_filter(q, range_key: str):
     if range_key == "today":
         return q.filter(NiftyOptionSnapshot.date == str(date.today()))
