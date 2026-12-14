@@ -10,6 +10,7 @@ from typing import Optional
 from backend.core.market_state   import market
 from backend.core.stock_universe import get_meta
 from backend.core.broker         import broker
+from backend.core.day_open       import day_opens, started_late, backfill_done, OPEN_BUCKET_END
 from backend.strategies.es.params import WARM_START, CANDLE_REFREQ
 
 
@@ -28,12 +29,17 @@ class ESFiltersMixin:
             except (ValueError, TypeError):
                 continue
             if dt.date() == day and dt.time() >= WARM_START:
+                if started_late() and dt.time() >= OPEN_BUCKET_END:
+                    return None   # first candle is from after the restart, not 09:15
                 return c.get("open")
         return None
 
     def _capture_open_refs(self):
         today = datetime.now().date()
         moves = market.get_all_stock_moves()
+        # Backend started after 09:15: Zerodha day open as a stand-in (see day_open.py).
+        zopens = (day_opens(t for t in moves if t not in self._open_ref_final)
+                  if started_late() else {})
         for token, mv in moves.items():
             ltp = mv.get("ltp")
             pct = mv.get("pct_change", 0)
@@ -49,6 +55,11 @@ class ESFiltersMixin:
             if ref is not None:
                 self._open_ref[token] = ref
                 self._open_ref_final.add(token)
+            elif str(token) in zopens:
+                # Late start: Zerodha day open until the 09:15 candle arrives
+                self._open_ref[token] = zopens[str(token)]
+                if backfill_done():
+                    self._open_ref_final.add(token)
             elif token not in self._open_ref and ltp:
                 self._open_ref[token] = ltp
 

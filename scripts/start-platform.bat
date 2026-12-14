@@ -31,7 +31,7 @@ if %errorlevel%==0 (
 )
 
 echo [1/3] Starting backend engine...
-start "Trading Backend" cmd /k "cd /d "%PROJ%" && set PYTHONPATH=%PROJ% && "%PYTHON%" -m uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+start "Trading Backend" cmd /k "cd /d "%PROJ%" && set PYTHONPATH=%PROJ% && set TZ=IST-5:30 && "%PYTHON%" -m uvicorn backend.main:app --host 0.0.0.0 --port 8000"
 
 :start_frontend
 echo [2/3] Starting frontend dashboard...

@@ -6,6 +6,9 @@ Managed by PM2 — runs 24/7, survives browser/terminal close.
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Always run on India time, whatever the laptop's time zone (must stay first).
+import backend.core.ist_clock  # noqa: F401,E402
+
 from dotenv import load_dotenv
 load_dotenv()
 

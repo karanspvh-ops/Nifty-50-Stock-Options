@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Optional
 
 from backend.core.market_state import market
+from backend.core.day_open     import day_opens, started_late, backfill_done, OPEN_BUCKET_END
 from backend.strategies.ob.params import (
     SCAN_START, GAP_MIN_PCT, EARLY_SECTOR_MIN_PCT, OB_TAG,
 )
@@ -28,14 +29,19 @@ class OBFiltersMixin:
             except (ValueError, TypeError):
                 continue
             if dt.date() == day and dt.time() >= SCAN_START:
+                if started_late() and dt.time() >= OPEN_BUCKET_END:
+                    return None   # first candle is from after the restart, not 09:15
                 return c.get("open")
         return None
 
     def _capture_open_refs(self):
         """Lock each stock's 09:15 session-open as the reference for opening-move %.
-        Prefer the true 09:15 candle open; fall back to first live price seen."""
+        Prefer the true 09:15 candle open; if the backend started after 09:15, use
+        Zerodha's day open until that candle arrives; else the first live price seen."""
         today = datetime.now().date()
         moves = market.get_all_stock_moves()
+        zopens = (day_opens(t for t in moves if t not in self._open_ref_final)
+                  if started_late() else {})
         for token, mv in moves.items():
             if token in self._open_ref_final:
                 continue
@@ -43,6 +49,11 @@ class OBFiltersMixin:
             if ref is not None:
                 self._open_ref[token] = ref
                 self._open_ref_final.add(token)
+            elif str(token) in zopens:
+                # Late start: Zerodha day open until the 09:15 candle arrives
+                self._open_ref[token] = zopens[str(token)]
+                if backfill_done():
+                    self._open_ref_final.add(token)
             elif token not in self._open_ref and mv.get("ltp"):
                 self._open_ref[token] = mv["ltp"]
 
