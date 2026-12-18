@@ -124,7 +124,24 @@ function CandleChart({ candles, showDate }: { candles: Candle[]; showDate: boole
 // The minute list shows one compact row per snapshot minute (time + spot);
 // a minute's ±10-strike rows are fetched only when it is expanded, so a long
 // range never mounts tens of thousands of table rows.
-interface MinuteRow { t: string; spot: number | null; rows: number; book: number; cloud?: boolean; expiry?: string; }
+interface MinuteRow { t: string; spot: number | null; rows: number; book: number; cloud?: boolean; expiry?: string;
+  /** where this minute's rows are: this computer, the Cloudflare collector, or both (merged after 3:40 pm) */
+  src?: 'local' | 'cloud' | 'both'; }
+
+/** One minute held in both places: the daytime OHLC fill wrote price/volume/OI
+ *  here while Cloudflare still has the live order book. Show both, field by field. */
+function mergeRows(local: Snapshot[], cloud: Snapshot[]): Snapshot[] {
+  const key = (r: Snapshot) => `${r.strike}|${r.option_type}`;
+  const out = new Map(local.map(r => [key(r), { ...r }]));
+  for (const c of cloud) {
+    const cur = out.get(key(c));
+    if (!cur) { out.set(key(c), { ...c }); continue; }
+    for (const k of Object.keys(c) as (keyof Snapshot)[]) {
+      if (cur[k] == null && c[k] != null) (cur as Record<string, unknown>)[k] = c[k];
+    }
+  }
+  return [...out.values()].sort((a, b) => a.strike - b.strike || a.option_type.localeCompare(b.option_type));
+}
 interface Backfill { running: boolean; started_at: string | null;
   results: { date: string; status: string; inserted?: number; filled?: number; note?: string }[]; }
 
@@ -268,11 +285,16 @@ export default function NiftyDataView() {
     if (open[t]) { setOpen(o => { const n = { ...o }; delete n[t]; return n; }); return; }
     setOpen(o => ({ ...o, [t]: 'loading' }));
     try {
-      // A minute not merged locally yet is read from the cloud collector
-      const fromCloud = cloudOnly.some(m => m.t === t);
-      const base = fromCloud ? `${CLOUD}/api/_collector/minute` : `${API}/api/nifty-data/minute`;
-      const rows = await fetch(`${base}?t=${encodeURIComponent(t)}`).then(x => x.json());
-      setOpen(o => (t in o ? { ...o, [t]: Array.isArray(rows) ? rows : [] } : o));
+      // Read the minute from wherever it is held; from both if it is in both
+      const src = allMinutes.find(m => m.t === t)?.src ?? 'local';
+      const get = (base: string) => fetch(`${base}?t=${encodeURIComponent(t)}`)
+        .then(x => x.json()).then(r => (Array.isArray(r) ? r as Snapshot[] : [])).catch(() => [] as Snapshot[]);
+      const [loc, cld] = await Promise.all([
+        src !== 'cloud' ? get(`${API}/api/nifty-data/minute`) : Promise.resolve([] as Snapshot[]),
+        src !== 'local' ? get(`${CLOUD}/api/_collector/minute`) : Promise.resolve([] as Snapshot[]),
+      ]);
+      const rows = mergeRows(loc, cld);
+      setOpen(o => (t in o ? { ...o, [t]: rows } : o));
     } catch {
       setOpen(o => (t in o ? { ...o, [t]: [] } : o));
     }
@@ -283,13 +305,24 @@ export default function NiftyDataView() {
     if (r?.ok) setBf({ running: true, started_at: new Date().toISOString(), results: [] });
   };
 
-  // Merge: local minutes win; cloud-only minutes (today, not yet synced) fill in
+  // Merge per minute: a minute held here and in Cloudflare (OHLC filled here
+  // during the day, order book still in the cloud until 3:40 pm) shows both
+  const cloudAt = new Map(cloudMins.map(m => [m.t, m]));
   const localTs = new Set(minutes.map(m => m.t));
   const cloudOnly = cloudMins.filter(m => !localTs.has(m.t));
-  const allMinutes = cloudOnly.length
-    ? [...cloudOnly, ...minutes].sort((a, b) => b.t.localeCompare(a.t))
-    : minutes;
-  const cloudRows = cloudOnly.reduce((n, m) => n + m.rows, 0);
+  const allMinutes: MinuteRow[] = cloudMins.length
+    ? [
+        ...cloudOnly.map(m => ({ ...m, src: 'cloud' as const })),
+        ...minutes.map(m => {
+          const c = cloudAt.get(m.t);
+          return c ? { ...m, spot: m.spot ?? c.spot, rows: Math.max(m.rows, c.rows), book: Math.max(m.book, c.book), src: 'both' as const }
+                   : { ...m, src: 'local' as const };
+        }),
+      ].sort((a, b) => b.t.localeCompare(a.t))
+    : minutes.map(m => ({ ...m, src: 'local' as const }));
+  // Today's rows: what is here, plus cloud rows for strikes not yet held here (approx.)
+  const localRowsAt = new Map(minutes.map(m => [m.t, m.rows]));
+  const cloudRows = cloudMins.reduce((n, m) => n + Math.max(0, m.rows - (localRowsAt.get(m.t) ?? 0)), 0);
   const newestCloud = cloudMins[0];
   const cloudLast = cloud?.last_saved_minute && cloud.last_saved_minute.startsWith(cloud.today)
     ? cloud.last_saved_minute.replace(' ', 'T')
@@ -322,7 +355,7 @@ export default function NiftyDataView() {
             <span className={`w-2 h-2 rounded-full ${isLive ? 'bg-up' : cloud && !cloud.market_hours ? 'bg-faint' : 'bg-down'}`} />
             <span className="text-muted">
               {isLive ? 'Live' : cloud && !cloud.market_hours ? 'Market closed' : 'Not receiving data'}{staleness !== null && staleness < 3600 && `, last row ${staleness}s ago`}
-              {cloudOnly.length > 0 && ` · ${cloudOnly.length} minutes held in Cloudflare, saved here after 3:40 pm`}
+              {cloudMins.length > 0 && ` · order book for ${cloudMins.length} minutes held in Cloudflare, saved here after 3:40 pm`}
             </span>
           </span>
         </div>
@@ -330,7 +363,7 @@ export default function NiftyDataView() {
           <span className="text-xs text-muted sm:text-right">
             {bf?.running
               ? `Completing from Zerodha (${lastRun.length} day${lastRun.length === 1 ? '' : 's'} done)`
-              : 'Runs automatically at 3:35 pm'}
+              : 'Fills OHLC every 15 min from 10:30 am; full run after 3:40 pm'}
           </span>
           <button
             onClick={startBackfill}
@@ -430,7 +463,10 @@ export default function NiftyDataView() {
                   <span className="hidden sm:inline text-xs text-muted">{m.rows} contracts</span>
                   <span className={`ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-full
                     ${m.book > 0 ? 'bg-up/10 text-up' : 'bg-bg text-muted border border-border'}`}
-                    title={m.book > 0 ? 'Recorded live: includes bid/ask and order book' : 'Filled from Zerodha history: price, volume and OI only'}>
+                    title={m.book > 0
+                      ? (m.src === 'both' ? 'Recorded live (order book in Cloudflare until 3:40 pm) + OHLC from Zerodha history'
+                        : 'Recorded live: includes bid/ask and order book')
+                      : 'Filled from Zerodha history: price, volume and OI only'}>
                     {m.book > 0 ? 'Live + order book' : 'History only'}
                   </span>
                 </button>

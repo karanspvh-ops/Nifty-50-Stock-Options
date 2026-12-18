@@ -16,7 +16,10 @@ whether or not this backend is running. This module, inside the backend:
 
 Minute OHLC and volume aren't in a quote snapshot; nifty_backfill fills them
 from Zerodha's minute history right after a full sync -- once before the
-market (previous days) and once after the close (today included).
+market (previous days) and once after the close (today included) -- and,
+in between, for today's finished minutes every DAY_FILL_SEC from 10:30 (after
+the ES/OB entry windows). Those calls run as background work, which yields
+to every trading call; the order book stays in Cloudflare until 15:40.
 
   4. watches the collector in market hours (its public status endpoint) and
      raises a dashboard alert when no minute has been saved for STALL_MIN
@@ -41,6 +44,8 @@ PREMARKET_END = (9, 0)
 AFTER_CLOSE = (15, 40)
 WATCH_FROM, WATCH_TO = (9, 18), (15, 31)   # collector stall watch (first minute is 09:15)
 STALL_MIN = 3
+DAY_FILL_FROM = (10, 30)  # daytime OHLC fill for today: after the ES/OB entry windows
+DAY_FILL_SEC = 900       # ...every 15 minutes until the after-close run
 ALERT_KEY = "nifty_collector"
 _FIELDS = ("nifty_spot", "close", "oi", "oi_day_high", "oi_day_low", "buy_quantity", "sell_quantity",
            "day_volume", "bid_price", "ask_price", "spread_pct", "bid_depth", "ask_depth")
@@ -61,6 +66,7 @@ class CloudSync:
         self._sent_chain = None        # date the chain was last sent
         self._next_pull = 0.0
         self._completed = set()        # (date, "pre"|"post") completion runs started
+        self._next_day_fill = 0.0      # monotonic time of the next daytime OHLC fill
         self._wake = threading.Event()
         self.last_run = None
         self.last_pulled = 0
@@ -120,6 +126,7 @@ class CloudSync:
         self._push_session(site, h)
         self._push_chain(site, h)
         self._watch_collector(site)
+        self._day_fill()
 
         if not force_pull and time.monotonic() < self._next_pull:
             return
@@ -142,6 +149,22 @@ class CloudSync:
             if nifty_backfill.run_async(nifty_backfill.recent_trading_days(7)):
                 self._completed.add((today, phase))
                 print(f"[CLOUD-SYNC] Started the OHLC/volume completion for the last 7 trading days ({phase}-market)")
+
+    def _day_fill(self):
+        """Fill today's finished minutes with OHLC/volume/OI from Zerodha's
+        minute history, every DAY_FILL_SEC between DAY_FILL_FROM and the close.
+        Runs even with trades open: its calls are background work that waits
+        for every trading call (rate_gate) and uses only part of the budget."""
+        now = now_ist()
+        hm = (now.hour, now.minute)
+        if now.weekday() >= 5 or not (DAY_FILL_FROM <= hm < AFTER_CLOSE):
+            return
+        if time.monotonic() < self._next_day_fill:
+            return
+        from backend.market_data import nifty_backfill
+        if nifty_backfill.run_async([now.date()]):    # False: a run is going; retry next tick
+            self._next_day_fill = time.monotonic() + DAY_FILL_SEC
+            print(f"[CLOUD-SYNC] Daytime OHLC fill started for today's finished minutes ({now:%H:%M} IST)")
 
     def _watch_collector(self, site):
         """Alert when the cloud collector stops saving minutes in market hours."""
