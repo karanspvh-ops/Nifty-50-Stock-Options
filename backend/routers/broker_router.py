@@ -64,6 +64,29 @@ def login(payload: LoginPayload):
     return {"status": "ok", "user": data.get("user_name")}
 
 
+class SubscriptionPayload(BaseModel):
+    expires: str        # YYYY-MM-DD, the end date shown on developers.kite.trade
+
+
+@router.get("/subscription")
+def subscription():
+    """Kite Connect subscription end date and whether the reminder is due."""
+    from backend.core import kite_subscription
+    return kite_subscription.status()
+
+
+@router.post("/subscription")
+def set_subscription(p: SubscriptionPayload):
+    """Save the new end date after renewing; clears the reminder."""
+    from datetime import date
+    from backend.core import kite_subscription
+    try:
+        date.fromisoformat(p.expires)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="expires must be YYYY-MM-DD")
+    return kite_subscription.set_expiry(p.expires)
+
+
 @router.get("/health-check")
 def health_check():
     """Run the pre-market GO/NO-GO health check immediately and return results."""

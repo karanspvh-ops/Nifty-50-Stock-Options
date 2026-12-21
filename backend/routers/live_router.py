@@ -120,6 +120,9 @@ def dismiss_alert(key: str):
     """Hide a warning. Critical alerts come straight back while the problem lasts."""
     from backend.core import alerts
     alerts.clear_alert(key)
+    if key == "kite_subscription":
+        from backend.core import kite_subscription
+        kite_subscription.dismissed()   # hidden for the rest of today
     return {"status": "ok"}
 
 

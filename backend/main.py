@@ -110,6 +110,8 @@ async def lifespan(app: FastAPI):
     reconciler.start()
     from backend.execution import ban_list
     ban_list.start()
+    from backend.core import kite_subscription
+    kite_subscription.start()      # on-screen reminder 7 days before Kite Connect runs out
     from backend.core.desk_relay import desk_relay
     desk_relay.start()             # team site: one outbound connection to the Cloudflare relay
     from backend.market_data.cloud_sync import cloud_sync
