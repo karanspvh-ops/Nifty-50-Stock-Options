@@ -182,6 +182,8 @@ class CloudSync:
         today = now.date().isoformat()
         if st.get("market_closed") == today:
             clear_alert(ALERT_KEY)            # exchange holiday: nothing to collect
+            from backend.core.tick_engine import tick_engine
+            tick_engine.market_closed_on = now.date()   # a quiet price feed is normal today
             return
         last = st.get("last_saved_minute") or ""
         age_min = None

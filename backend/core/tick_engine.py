@@ -14,15 +14,22 @@ refuses ticker connections (403) for a while early in the morning even with
 a valid token. So if the feed stays down for WATCHDOG_DOWN_SEC, the ticker is
 rebuilt from scratch with the current token, every WATCHDOG_RETRY_SEC, until
 it connects -- an early start can never leave the desk without a feed at 9:15.
+
+Silent feed: after an internet drop the connection can stay "open" while no
+price arrives, with no close or error event (22 Dec 2026: ES sat on frozen
+prices for its whole entry window). In market hours, ~230 liquid stocks are
+never all quiet, so SILENT_SEC without one tick halts trading, raises an alert
+and rebuilds the ticker, backing off while it stays silent.
 """
 
 import os, sys, time, threading
-from datetime import datetime
+from datetime import datetime, time as dtime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
 from kiteconnect import KiteTicker
+from twisted.internet import reactor
 
 from backend.core.market_state   import market
 from backend.core.candle_builder import process_tick
@@ -35,6 +42,11 @@ from backend.core.broker import broker
 SECTOR_UPDATE_INTERVAL = 5      # seconds between sector aggregation
 WATCHDOG_DOWN_SEC  = 120        # feed down this long -> rebuild the ticker
 WATCHDOG_RETRY_SEC = 120        # then at most one rebuild per this interval
+WATCHDOG_TICK_SEC  = 5
+SILENT_SEC         = 30         # market hours, "connected" but no tick at all -> rebuild
+SILENT_MAX_GAP_SEC = 120        # repeated silent rebuilds back off up to this
+MARKET_OPEN, MARKET_END = dtime(9, 15), dtime(15, 29)
+ALERT_KEY          = "price_feed"
 
 
 class TickEngine:
@@ -47,6 +59,11 @@ class TickEngine:
         self._down_since = None                # monotonic time the feed went down (None = up)
         self._last_rebuild = 0.0
         self._watchdog_thread: threading.Thread = None
+        self._last_tick_mono = 0.0             # monotonic time of the last price from the current ticker
+        self._connected_mono = 0.0             # ... and of its last (re)connect
+        self._silent_tries   = 0
+        self._alerted        = False
+        self.market_closed_on = None           # date the cloud collector reported an exchange holiday
 
     # ── Token list ────────────────────────────────────────────────────────────
     def _stock_tokens(self) -> list:
@@ -87,10 +104,15 @@ class TickEngine:
 
         market.set_feed_reconnected()
         self._down_since = None
+        self._connected_mono = time.monotonic()
         print(f"[TICK ENGINE] Connected. Subscribed to {len(toks)} stocks.")
 
     def _on_ticks(self, ws, ticks):
+        if self._kws is not None and ws is not self._kws:
+            return                              # a ticker the watchdog already replaced
         ts = datetime.now()
+        if ticks:
+            self._last_tick_mono = time.monotonic()
         for tk in ticks:
             try:
                 token = str(tk.get("instrument_token", ""))
@@ -233,30 +255,98 @@ class TickEngine:
         kws.on_noreconnect  = self._on_noreconnect
         kws.on_order_update = self._on_order_update
         self._kws = kws
-        kws.connect(threaded=True)              # background thread, non-blocking
+        self._connected_mono = time.monotonic()
+        # Twisted only allows new connections from its own thread once it runs
+        if reactor.running:
+            reactor.callFromThread(kws.connect, threaded=True)
+        else:
+            kws.connect(threaded=True)          # background thread, non-blocking
+
+    @staticmethod
+    def _drop(kws):
+        """Cut a ticker's connection at once (a dead link can't close politely)."""
+        try:
+            kws.stop_retry()                    # stop its own retry loop; keep the shared reactor
+            if kws.ws:
+                kws.ws.dropConnection(abort=True)
+        except Exception as e:
+            print(f"[TICK ENGINE] Dropping the old ticker: {e}")
+
+    def _rebuild(self):
+        old = self._kws
+        self._last_rebuild = time.monotonic()
+        try:
+            self._connect_ticker()              # replaces self._kws, so the old one's events are ignored
+        except Exception as e:
+            print(f"[TICK ENGINE] Watchdog: rebuild failed: {e}")
+        if old:
+            reactor.callFromThread(self._drop, old)
+
+    def _market_seconds(self):
+        """Seconds since the 09:15 open, or None outside market hours / on a holiday."""
+        now = datetime.now()
+        if now.weekday() >= 5 or not (MARKET_OPEN <= now.time() < MARKET_END) \
+                or self.market_closed_on == now.date():
+            return None
+        return (now - datetime.combine(now.date(), MARKET_OPEN)).total_seconds()
+
+    def _alert(self, message):
+        """Raise the feed alert once per problem; None clears it."""
+        from backend.core.alerts import raise_alert, clear_alert
+        if message and not self._alerted:
+            raise_alert(ALERT_KEY, message, "critical")
+        elif not message and self._alerted:
+            clear_alert(ALERT_KEY)
+        self._alerted = bool(message)
+
+    def _check_silence(self, now: float):
+        """Market hours: spot a feed that is up but sends no prices."""
+        open_for = self._market_seconds()
+        if open_for is None:
+            self._silent_tries = 0
+            self._alert(None)
+            return
+        if self._down_since is not None:        # closed/error: ticker retries, then the watchdog below
+            if now - self._down_since >= SILENT_SEC:
+                self._alert("Price feed is disconnected: no new entries until it is back. Check the internet")
+            return
+        up_for = now - self._connected_mono
+        quiet  = min(now - self._last_tick_mono, open_for)
+        if quiet < 10 and up_for >= 10:         # prices are flowing (not just the first snapshot)
+            self._alert(None)
+            if up_for >= 60:
+                self._silent_tries = 0
+            return
+        if quiet < SILENT_SEC or up_for < SILENT_SEC:
+            return
+        gap = min(SILENT_MAX_GAP_SEC, SILENT_SEC * 2 ** self._silent_tries) if self._silent_tries else 0
+        if now - self._last_rebuild < gap:
+            return
+        self._silent_tries += 1
+        print(f"[TICK ENGINE] Watchdog: no prices for {quiet:.0f}s while connected -- rebuilding the ticker "
+              f"(try {self._silent_tries})")
+        market.set_feed_connected(False, f"no prices for {quiet:.0f}s")
+        self._down_since = now
+        self._alert(f"Price feed froze (no prices for {quiet:.0f} s): trading paused, reconnecting. Check the internet")
+        self._rebuild()
 
     def _watchdog_loop(self):
         while True:
-            time.sleep(15)
-            if not self._running or self._down_since is None or not broker.has_token():
+            time.sleep(WATCHDOG_TICK_SEC)
+            if not self._running or not broker.has_token():
                 continue
             now = time.monotonic()
+            try:
+                self._check_silence(now)
+            except Exception as e:
+                print(f"[TICK ENGINE] Watchdog: silence check error: {e}")
+            if self._down_since is None:
+                continue
             if now - self._down_since < WATCHDOG_DOWN_SEC or now - self._last_rebuild < WATCHDOG_RETRY_SEC:
                 continue
-            self._last_rebuild = now
             down_min = (now - self._down_since) / 60
             print(f"[TICK ENGINE] Watchdog: feed down {down_min:.1f} min -- rebuilding the ticker")
-            old = self._kws
-            try:
-                if old:
-                    old.stop_retry()            # stop its own retry loop; keep the shared reactor
-                    old.close()
-            except Exception:
-                pass
-            try:
-                self._connect_ticker()
-            except Exception as e:
-                print(f"[TICK ENGINE] Watchdog: rebuild failed: {e}")
+            self._rebuild()
 
     def stop(self):
         self._running = False

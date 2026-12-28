@@ -52,6 +52,7 @@ class MarketState:
 
         # Trading halt flag (set by portfolio SL or feed disconnect)
         self._trading_halted: bool = False
+        self._halt_day = None          # date of a halt_trading() halt; None = feed halt
         self._halt_reason: str = ""
 
         # Trade WebSocket push bridge — market_router registers queues here
@@ -269,16 +270,27 @@ class MarketState:
             self._feed_connected = connected
             self._feed_error     = error if not connected else ""
             if not connected:
-                # Critical: halt all trading on feed loss
-                self._trading_halted = True
-                self._halt_reason    = f"Feed disconnected: {error or 'unknown'}"
+                # Critical: halt all trading on feed loss (keeping the reason of a
+                # kill-switch / loss-limit halt that is already in force)
+                if not self._own_halt_today():
+                    self._trading_halted = True
+                    self._halt_reason    = f"Feed disconnected: {error or 'unknown'}"
+                    self._halt_day       = None
+
+    def _own_halt_today(self) -> bool:
+        """A halt set today by halt_trading() (kill switch, loss limit), not by the feed."""
+        return self._trading_halted and self._halt_day == datetime.now().date()
 
     def set_feed_reconnected(self):
+        """Lifts a halt caused by the feed. A kill-switch / loss-limit halt set
+        today stays until it is resumed by hand; one from an earlier day ends."""
         with self._lock:
             self._feed_connected  = True
             self._feed_error      = ""
-            self._trading_halted  = False
-            self._halt_reason     = ""
+            if not self._own_halt_today():
+                self._trading_halted  = False
+                self._halt_reason     = ""
+                self._halt_day        = None
 
     def is_feed_connected(self) -> bool:
         with self._lock:
@@ -298,6 +310,7 @@ class MarketState:
         with self._lock:
             self._trading_halted = True
             self._halt_reason    = reason
+            self._halt_day       = datetime.now().date()
 
     def resume_trading(self):
         with self._lock:
